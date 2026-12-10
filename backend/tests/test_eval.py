@@ -5,6 +5,7 @@ import numpy as np
 from app.config import Settings
 from app.index.local import LocalHybridStore
 from app.ingest.pipeline import Chunk
+from eval.nb_fusion import GaussianNB, pair_features
 from eval.run_eval import compute_metrics, paired_bootstrap
 
 
@@ -48,3 +49,16 @@ def test_rerank_reorders_hits():
         hits, timings = store.search("chunk", top_k=2, rerank=True)
         assert hits[0][0].chunk_id == "c2"
         assert "rerank" in timings
+
+
+def test_gaussian_nb_ranks_positive_higher():
+    x = np.array([
+        pair_features("hybrid rrf", "hybrid rrf fusion", 0.9, 0.8),
+        pair_features("hybrid rrf", "unrelated weather text", 0.1, 0.1),
+        pair_features("bm25 dense", "bm25 dense search", 0.85, 0.75),
+        pair_features("bm25 dense", "random noise", 0.05, 0.15),
+    ])
+    y = np.array([1, 0, 1, 0])
+    nb = GaussianNB().fit(x, y)
+    scores = nb.predict_log_odds(x)
+    assert scores[0] > scores[1] and scores[2] > scores[3]

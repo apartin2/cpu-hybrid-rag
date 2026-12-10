@@ -9,6 +9,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import Settings
@@ -18,6 +19,7 @@ from app.ingest.pipeline import Chunk, Ingestor
 from app.llm.base import ImageAnalysis
 
 from .dataset import CORPUS, QUERIES
+from .nb_fusion import GaussianNB, pair_features
 
 
 @dataclass
@@ -94,6 +96,59 @@ def paired_bootstrap(
     }
 
 
+def _run_nb_cv(store: LocalHybridStore) -> RetrievalMetrics:
+    """5-fold query-grouped CV for GaussianNB feature fusion (zero query leakage)."""
+    import bm25s
+
+    n_docs = len(store.chunks)
+    doc_ids = [c.doc_id for c in store.chunks]
+    doc_texts = [c.text for c in store.chunks]
+
+    # Precompute per-query feature matrices (bm25_norm, dense_sim, exact_overlap, len_k)
+    per_q_feats: list[np.ndarray] = []
+    per_q_labels: list[np.ndarray] = []
+    for q in QUERIES:
+        q_text = q["query"]
+        q_vec = store.embedder.embed([q_text])[0]
+        dense_sims = store.vectors @ q_vec
+
+        bm25_scores = np.zeros(n_docs, dtype=np.float64)
+        if store._bm25 is not None:
+            toks = bm25s.tokenize([q_text], stopwords="en", show_progress=False)
+            if toks.vocab:
+                idx, sc = store._bm25.retrieve(toks, k=n_docs, show_progress=False)
+                for i, s in zip(idx[0], sc[0], strict=True):
+                    bm25_scores[int(i)] = float(s)
+        max_b = float(bm25_scores.max()) or 1.0
+        bm25_norm = bm25_scores / max_b
+
+        feats = np.array(
+            [pair_features(q_text, doc_texts[i], float(bm25_norm[i]), float(dense_sims[i])) for i in range(n_docs)],
+            dtype=np.float64,
+        )
+        labels = np.array([1 if doc_ids[i] == q["expected_doc"] else 0 for i in range(n_docs)], dtype=np.int64)
+        per_q_feats.append(feats)
+        per_q_labels.append(labels)
+
+    rankings: list[list[str]] = [[] for _ in QUERIES]
+    latencies: list[float] = [0.0 for _ in QUERIES]
+    n_folds = 5
+    for fold in range(n_folds):
+        train_idx = [i for i in range(len(QUERIES)) if i % n_folds != fold]
+        test_idx = [i for i in range(len(QUERIES)) if i % n_folds == fold]
+        x_tr = np.vstack([per_q_feats[i] for i in train_idx])
+        y_tr = np.concatenate([per_q_labels[i] for i in train_idx])
+        nb = GaussianNB().fit(x_tr, y_tr)
+        for qi in test_idx:
+            t0 = time.perf_counter()
+            scores = nb.predict_log_odds(per_q_feats[qi])
+            order = np.argsort(-scores)[:5]
+            latencies[qi] = (time.perf_counter() - t0) * 1000
+            rankings[qi] = [doc_ids[int(i)] for i in order]
+
+    return compute_metrics("nb_fusion", rankings, [q["expected_doc"] for q in QUERIES], latencies)
+
+
 def run_retrieval_eval(
     embedder: Embedder | None = None,
     reranker: Reranker | None = None,
@@ -122,8 +177,6 @@ def run_retrieval_eval(
             ("dense", "dense", False),
             ("hybrid", "hybrid", False),
         ]
-        if include_rerank:
-            configs.append(("hybrid+rerank", "hybrid", True))
 
         results: list[RetrievalMetrics] = []
         for label, mode, use_rerank in configs:
@@ -135,6 +188,18 @@ def run_retrieval_eval(
                 latencies.append((time.perf_counter() - t0) * 1000)
                 rankings.append([c.doc_id for c, _, _ in hits])
             results.append(compute_metrics(label, rankings, expected, latencies))
+
+        results.append(_run_nb_cv(store))
+
+        if include_rerank:
+            rankings = []
+            latencies = []
+            for q in QUERIES:
+                t0 = time.perf_counter()
+                hits, _ = store.search(q["query"], top_k=5, mode="hybrid", rerank=True)
+                latencies.append((time.perf_counter() - t0) * 1000)
+                rankings.append([c.doc_id for c, _, _ in hits])
+            results.append(compute_metrics("hybrid+rerank", rankings, expected, latencies))
         return results
 
 
@@ -232,6 +297,11 @@ def main() -> None:
     print(
         f"\nPaired bootstrap MRR@5 (hybrid - bm25): delta={boot['delta']:+.4f} "
         f"95% CI [{boot['ci_low']:+.4f}, {boot['ci_high']:+.4f}] p={boot['p_value']:.4f}"
+    )
+    boot_nb = paired_bootstrap(by_mode["bm25"].per_query_rr, by_mode["nb_fusion"].per_query_rr)
+    print(
+        f"Paired bootstrap MRR@5 (nb_fusion - bm25): delta={boot_nb['delta']:+.4f} "
+        f"95% CI [{boot_nb['ci_low']:+.4f}, {boot_nb['ci_high']:+.4f}] p={boot_nb['p_value']:.4f}"
     )
 
     print("\n=== OCR Tiering Comparison (8 text + 2 chart images, @$0.30 / 1k vision calls) ===")
