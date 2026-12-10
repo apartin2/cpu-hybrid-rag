@@ -30,20 +30,24 @@ uv run uvicorn app.main:app --reload
 ```
 (Requires Tesseract installed for OCR outside Docker.)
 
-## Benchmarks (`uv run python -m eval.run_eval --rerank`)
+## Benchmarks
 
-Measured locally on CPU (21 curated queries across 12 documents; 8 text images + 2 duplicate chart images, stub LLM at \$0.30 / 1k vision calls):
+### 1. Real-PDF Page-Level Ablation (`uv run python -m eval.run_pdf_eval --rerank`)
+Measured locally on CPU across **173 real chunks** from `attention-is-all-you-need.pdf` + `nist-ai-rmf-1.0.pdf` (20 page-level queries; downloaded via `python scripts/fetch_samples.py`):
 
 | Tier / Mode | R@1 | R@3 | R@5 | MRR@5 | p50 (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|
-| `bm25` (lexical) | 0.952 | 1.000 | 1.000 | 0.976 | 0.19 | 0.31 |
-| `dense` (ONNX `bge-small`) | 1.000 | 1.000 | 1.000 | 1.000 | 6.75 | 8.46 |
-| `hybrid` (RRF `k=60`) | 1.000 | 1.000 | 1.000 | 1.000 | 6.53 | 7.38 |
-| `nb_fusion` (5-fold CV Gaussian NB) | 0.952 | 1.000 | 1.000 | 0.976 | 0.04 | 0.08 |
-| `hybrid+rerank` (ONNX cross-encoder) | 1.000 | 1.000 | 1.000 | 1.000 | 106.54 | 133.91 |
+| `bm25` (lexical) | 0.800 | 0.950 | 1.000 | 0.887 | 0.29 | 0.94 |
+| `dense` (ONNX `bge-small`) | 0.600 | 0.800 | 0.900 | 0.698 | 8.72 | 12.04 |
+| `hybrid` (RRF `k=60`) | 0.800 | 0.950 | 1.000 | 0.887 | 13.08 | 20.20 |
+| `nb_fusion` (5-fold CV Gaussian NB) | 0.800 | 1.000 | 1.000 | 0.892 | 0.06 | 0.14 |
+| `hybrid+rerank` (ONNX cross-encoder) | 0.950 | 0.950 | 1.000 | 0.960 | 1227.38 | 1510.33 |
 
 * `nb_fusion` timing measures scoring/ranking latency over precomputed `(bm25_norm, dense_sim, exact_overlap, len_k)` features.
-* Paired bootstrap MRR@5 (`hybrid - bm25`): `+0.0238`, 95% CI `[+0.0000, +0.0714]`, `p=0.7060`.
+* Paired bootstrap MRR@5 (`hybrid+rerank - hybrid`): `+0.0725`, 95% CI `[-0.0025, +0.1700]`, `p=0.0740`.
+
+### 2. Fast CI Smoke & OCR Cost Comparison (`uv run python -m eval.run_eval --rerank`)
+The 12-doc synthetic corpus is a fast CI regression check (non-overlapping topics saturate at `1.000` MRR for `dense`/`hybrid`). OCR tiering compares 8 readable text images + 2 duplicate chart images (stub LLM at \$0.30 / 1k vision calls):
 
 | OCR Strategy | LLM calls % | Coverage % | Est. \$ / 1k images |
 |---|---:|---:|---:|
@@ -51,12 +55,12 @@ Measured locally on CPU (21 curated queries across 12 documents; 8 text images +
 | `llm_only` | 100.0% | 100.0% | \$0.300 |
 | `tiered` (Tesseract + SHA-256 cache + fallback) | 10.0% | 100.0% | \$0.030 |
 
-### Free vs. Paid Architecture Ladder (When to Use Each Tier)
+### Free vs. Paid Architecture Ladder (Takeaways)
 
-1. **Zero-train free baseline (`bm25` / `hybrid` RRF):** Start here. On this corpus, RRF already hits MRR@5 `1.000` in `6.5 ms` on CPU with \$0 API cost.
-2. **Tiny-train classical ML (`nb_fusion`):** Pure-NumPy Gaussian Naive Bayes over 4 pairwise features trains in milliseconds on ~20 labeled queries and scores in `0.04 ms`—useful when you want tunable feature weights without neural latency.
-3. **Pretrained local neural (`hybrid+rerank`):** Cross-encoder reranking is still \$0 API cost, but jumps p50 latency from `6.5 ms` to `106.5 ms` (~16x). Gate it behind a paired-bootstrap win on a harder corpus rather than enabling it blindly.
-4. **Paid API tier (Vision LLM / synthesis):** Reserve paid tokens for the tail that local tools cannot solve—here, unreadable charts/diagrams (`10%` of images, cutting vision spend by 90% vs. `llm_only` while keeping `100%` coverage).
+1. **Never trust dense-only on technical/structured docs:** With 173 overlapping chunks, `dense` alone drops to `0.600` R@1 (`0.698` MRR@5), while `bm25` hits `0.800` R@1 in `0.29 ms` because table numbers and section labels matter.
+2. **Tiny-train classical ML (`nb_fusion`) is nearly free:** 5-fold CV Gaussian Naive Bayes over 4 pairwise features nudges R@3 to `1.000` (`0.892` MRR@5) with `<0.1 ms` scoring and zero neural rerank cost.
+3. **Cross-encoder reranking (`hybrid+rerank`) earns its keep on quality—at a 94x CPU latency tax:** It lifts R@1 from `0.800` to `0.950` (`0.960` MRR@5), but costs `~1.2 s` per query on CPU. Keep it opt-in (`rerank=true`) rather than always-on.
+4. **Paid API tier (Vision LLM / synthesis):** Reserve paid tokens for the hard tail local tools miss—here, unreadable charts/diagrams (`10%` of images, cutting vision spend by 90% vs. `llm_only` while keeping `100%` coverage).
 
 ## Design & Architecture
 - **Retrieval:** parallel dense (`fastembed` ONNX) + lexical (`bm25s`) fused via RRF (`k=60`), with optional CPU cross-encoder reranking (`Xenova/ms-marco-MiniLM-L-6-v2`) and paired-bootstrap evaluation (`--rerank`).

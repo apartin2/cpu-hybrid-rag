@@ -1,7 +1,17 @@
 {
-  "_note": "Fill url + sha256 + license per file; scripts/fetch_samples.py downloads into ../data/samples",
+  "_note": "scripts/fetch_samples.py downloads and verifies sha256 into ../data/samples",
   "files": [
-    {"name": "attention-is-all-you-need.pdf", "url": "https://arxiv.org/pdf/1706.03762", "license": "arXiv non-exclusive (verify)", "sha256": null},
-    {"name": "nist-ai-rmf-1.0.pdf", "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf", "license": "US public domain", "sha256": null}
+    {
+      "name": "attention-is-all-you-need.pdf",
+      "url": "https://arxiv.org/pdf/1706.03762",
+      "license": "arXiv non-exclusive (verify)",
+      "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697"
+    },
+    {
+      "name": "nist-ai-rmf-1.0.pdf",
+      "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf",
+      "license": "US public domain",
+      "sha256": "7576edb531d9848825814ee88e28b1795d3a84b435b4b797d3670eafdc4a89f1"
+    }
   ]
 }
