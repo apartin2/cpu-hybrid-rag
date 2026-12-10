@@ -1,0 +1,22 @@
+services:
+  backend:
+    build: ./backend
+    env_file: .env.local
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - rag-data:/data      # persisted index (chunks + vectors); model weights are baked into the image
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    env_file: ./frontend/.env.local
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on: [backend]
+
+volumes:
+  rag-data:
