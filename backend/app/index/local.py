@@ -30,12 +30,33 @@ class Embedder:
         return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
 
 
+class Reranker:
+    """Lazy-loaded CPU ONNX cross-encoder reranker."""
+
+    def __init__(self, model: str) -> None:
+        self._model_name = model
+        self._m = None
+
+    def score(self, query: str, docs: list[str]) -> list[float]:
+        if self._m is None:
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+            self._m = TextCrossEncoder(self._model_name)
+        return [float(s) for s in self._m.rerank(query, docs)]
+
+
 class LocalHybridStore:
-    def __init__(self, settings: Settings, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        embedder: Embedder | None = None,
+        reranker: Reranker | None = None,
+    ) -> None:
         self.s = settings
         self.dir = Path(settings.data_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.embedder = embedder or Embedder(settings.embedding_model)
+        self.reranker = reranker or Reranker(settings.rerank_model)
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=2)
         self.chunks: list[Chunk] = []
@@ -100,7 +121,7 @@ class LocalHybridStore:
         idx, scores = self._bm25.retrieve(toks, k=k, show_progress=False)
         return [self.chunks[i].chunk_id for i, sc in zip(idx[0], scores[0], strict=True) if sc > 0]
 
-    def search(self, query: str, top_k: int, mode: str = "hybrid"):
+    def search(self, query: str, top_k: int, mode: str = "hybrid", rerank: bool = False):
         if mode not in ("hybrid", "dense", "bm25"):
             raise ValueError(f"unsupported search mode: {mode!r}")
         if not self.chunks:
@@ -126,7 +147,18 @@ class LocalHybridStore:
                 rankings = {"bm25": timed("bm25", self._bm25_search)}
 
             t = time.perf_counter()
-            fused = rrf_fuse(rankings, self.s.rrf_k)[:top_k]
+            cand_k = pool_k if rerank else top_k
+            fused = rrf_fuse(rankings, self.s.rrf_k)[:cand_k]
             timings["fusion"] = (time.perf_counter() - t) * 1000
             by_id = {c.chunk_id: c for c in self.chunks}
-        return [(by_id[cid], score, m) for cid, score, m in fused], timings
+            results = [(by_id[cid], score, m) for cid, score, m in fused]
+
+        if rerank and results:
+            t = time.perf_counter()
+            scores = self.reranker.score(query, [c.text for c, _, _ in results])
+            results = sorted(
+                ((c, s, m) for (c, _, m), s in zip(results, scores, strict=True)),
+                key=lambda x: -x[1],
+            )[:top_k]
+            timings["rerank"] = (time.perf_counter() - t) * 1000
+        return results, timings

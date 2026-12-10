@@ -1,7 +1,9 @@
-"""Retrieval ablation (BM25 vs dense vs hybrid) & OCR tiering cost comparison."""
+"""Retrieval ablation (BM25 vs dense vs hybrid, optional rerank) & OCR tiering cost comparison."""
 
+import argparse
 import asyncio
 import io
+import random
 import statistics
 import tempfile
 import time
@@ -10,7 +12,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import Settings
-from app.index.local import Embedder, LocalHybridStore
+from app.index.local import Embedder, LocalHybridStore, Reranker
 from app.ingest.ocr import run_tesseract
 from app.ingest.pipeline import Chunk, Ingestor
 from app.llm.base import ImageAnalysis
@@ -27,25 +29,33 @@ class RetrievalMetrics:
     mrr_at_5: float
     p50_ms: float
     p95_ms: float
+    per_query_rr: list[float]
 
 
-def compute_metrics(mode: str, rankings: list[list[str]], expected: list[str], latencies: list[float]) -> RetrievalMetrics:
-    r1 = r3 = r5 = mrr = 0.0
+def _dedup_doc_ids(docs: list[str]) -> list[str]:
+    seen: list[str] = []
+    for d in docs:
+        if d not in seen:
+            seen.append(d)
+    return seen
+
+
+def compute_metrics(
+    mode: str, rankings: list[list[str]], expected: list[str], latencies: list[float]
+) -> RetrievalMetrics:
+    r1 = r3 = r5 = 0.0
+    rr_list: list[float] = []
     n = len(expected)
     for docs, target in zip(rankings, expected, strict=True):
-        # Deduplicate doc_ids preserving rank order
-        seen: list[str] = []
-        for d in docs:
-            if d not in seen:
-                seen.append(d)
+        seen = _dedup_doc_ids(docs)
         if target in seen[:1]:
             r1 += 1
         if target in seen[:3]:
             r3 += 1
         if target in seen[:5]:
             r5 += 1
-        if target in seen[:5]:
-            mrr += 1.0 / (seen[:5].index(target) + 1)
+        rr = 1.0 / (seen[:5].index(target) + 1) if target in seen[:5] else 0.0
+        rr_list.append(rr)
     lat_sorted = sorted(latencies)
     p50 = statistics.median(lat_sorted)
     p95 = lat_sorted[min(len(lat_sorted) - 1, int(0.95 * len(lat_sorted)))]
@@ -54,16 +64,44 @@ def compute_metrics(mode: str, rankings: list[list[str]], expected: list[str], l
         recall_at_1=round(r1 / n, 3),
         recall_at_3=round(r3 / n, 3),
         recall_at_5=round(r5 / n, 3),
-        mrr_at_5=round(mrr / n, 3),
+        mrr_at_5=round(sum(rr_list) / n, 3),
         p50_ms=round(p50, 2),
         p95_ms=round(p95, 2),
+        per_query_rr=rr_list,
     )
 
 
-def run_retrieval_eval(embedder: Embedder | None = None) -> list[RetrievalMetrics]:
+def paired_bootstrap(
+    scores_a: list[float], scores_b: list[float], n_resamples: int = 1000, seed: int = 42
+) -> dict[str, float]:
+    """Paired bootstrap test for mean(scores_b - scores_a). Returns delta, 95% CI, and two-sided p."""
+    if len(scores_a) != len(scores_b) or not scores_a:
+        raise ValueError("scores must be non-empty and of equal length")
+    diffs = [b - a for a, b in zip(scores_a, scores_b, strict=True)]
+    n = len(diffs)
+    observed = sum(diffs) / n
+    rng = random.Random(seed)
+    means = sorted(sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_resamples))
+    ci_low = means[int(0.025 * n_resamples)]
+    ci_high = means[int(0.975 * n_resamples)]
+    # One-sided proportion against 0, doubled for two-sided p-value
+    p_one = sum(1 for m in means if (m <= 0 if observed >= 0 else m >= 0)) / n_resamples
+    return {
+        "delta": round(observed, 4),
+        "ci_low": round(ci_low, 4),
+        "ci_high": round(ci_high, 4),
+        "p_value": round(min(1.0, 2 * p_one), 4),
+    }
+
+
+def run_retrieval_eval(
+    embedder: Embedder | None = None,
+    reranker: Reranker | None = None,
+    include_rerank: bool = False,
+) -> list[RetrievalMetrics]:
     with tempfile.TemporaryDirectory(prefix="rag-eval-") as tmp:
         settings = Settings(data_dir=tmp)
-        store = LocalHybridStore(settings, embedder=embedder)
+        store = LocalHybridStore(settings, embedder=embedder, reranker=reranker)
         chunks = [
             Chunk(
                 chunk_id=f"{d['doc_id']}-0",
@@ -79,16 +117,24 @@ def run_retrieval_eval(embedder: Embedder | None = None) -> list[RetrievalMetric
         store.add(chunks)
 
         expected = [q["expected_doc"] for q in QUERIES]
+        configs: list[tuple[str, str, bool]] = [
+            ("bm25", "bm25", False),
+            ("dense", "dense", False),
+            ("hybrid", "hybrid", False),
+        ]
+        if include_rerank:
+            configs.append(("hybrid+rerank", "hybrid", True))
+
         results: list[RetrievalMetrics] = []
-        for mode in ("bm25", "dense", "hybrid"):
+        for label, mode, use_rerank in configs:
             rankings: list[list[str]] = []
             latencies: list[float] = []
             for q in QUERIES:
                 t0 = time.perf_counter()
-                hits, _ = store.search(q["query"], top_k=5, mode=mode)
+                hits, _ = store.search(q["query"], top_k=5, mode=mode, rerank=use_rerank)
                 latencies.append((time.perf_counter() - t0) * 1000)
                 rankings.append([c.doc_id for c, _, _ in hits])
-            results.append(compute_metrics(mode, rankings, expected, latencies))
+            results.append(compute_metrics(label, rankings, expected, latencies))
         return results
 
 
@@ -159,7 +205,6 @@ def run_ocr_cost_eval(cost_per_1k_vision_calls: float = 0.30) -> dict[str, dict]
             "local_cpu_ms": round(ms, 1),
         }
 
-    # Quick sanity check that Tesseract is present before running
     run_tesseract(samples[0][1])
     return {
         "ocr_only": asyncio.run(_measure("ocr_only")),
@@ -169,13 +214,25 @@ def run_ocr_cost_eval(cost_per_1k_vision_calls: float = 0.30) -> dict[str, dict]
 
 
 def main() -> None:
-    print("=== Retrieval Ablation (21 queries, 12 docs) ===")
-    print(f"{'Mode':<8} {'R@1':>6} {'R@3':>6} {'R@5':>6} {'MRR@5':>7} {'p50ms':>7} {'p95ms':>7}")
-    for m in run_retrieval_eval():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rerank", action="store_true", help="Also benchmark CPU cross-encoder reranking")
+    args = parser.parse_args()
+
+    print(f"=== Retrieval Ablation ({len(QUERIES)} queries, {len(CORPUS)} docs) ===")
+    print(f"{'Mode':<14} {'R@1':>6} {'R@3':>6} {'R@5':>6} {'MRR@5':>7} {'p50ms':>7} {'p95ms':>7}")
+    results = run_retrieval_eval(include_rerank=args.rerank)
+    by_mode = {m.mode: m for m in results}
+    for m in results:
         print(
-            f"{m.mode:<8} {m.recall_at_1:>6.3f} {m.recall_at_3:>6.3f} "
+            f"{m.mode:<14} {m.recall_at_1:>6.3f} {m.recall_at_3:>6.3f} "
             f"{m.recall_at_5:>6.3f} {m.mrr_at_5:>7.3f} {m.p50_ms:>7.2f} {m.p95_ms:>7.2f}"
         )
+
+    boot = paired_bootstrap(by_mode["bm25"].per_query_rr, by_mode["hybrid"].per_query_rr)
+    print(
+        f"\nPaired bootstrap MRR@5 (hybrid - bm25): delta={boot['delta']:+.4f} "
+        f"95% CI [{boot['ci_low']:+.4f}, {boot['ci_high']:+.4f}] p={boot['p_value']:.4f}"
+    )
 
     print("\n=== OCR Tiering Comparison (8 text + 2 chart images, @$0.30 / 1k vision calls) ===")
     ocr_res = run_ocr_cost_eval()

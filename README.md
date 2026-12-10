@@ -47,6 +47,7 @@ Measured locally on CPU (21 curated queries across 12 documents; 8 text images +
 | `tiered` (Tesseract + SHA-256 cache + fallback) | 10.0% | 100.0% | \$0.030 |
 
 ## Design & Architecture
+- **Retrieval:** parallel dense (`fastembed` ONNX) + lexical (`bm25s`) fused via RRF (`k=60`), with optional CPU cross-encoder reranking (`Xenova/ms-marco-MiniLM-L-6-v2`) and paired-bootstrap evaluation (`--rerank`).
 - **Security & limits:** 50 MB streamed upload cap (early HTTP 413 abort), magic-byte type detection, explicit CORS allowlist, `x-api-key` auth on FastAPI behind the Next.js BFF (`frontend/`).
 - **SSRF safety:** remote `<img>` URLs in HTML are never fetched; only inline data URIs are processed.
 - **Cost & concurrency:** OCR/LLM results cached by SHA-256 image hash; LLM fallback calls bounded by a semaphore.
@@ -55,7 +56,7 @@ Measured locally on CPU (21 curated queries across 12 documents; 8 text images +
 - **LLM abstraction:** implement `LLMProvider` (`backend/app/llm/base.py`); Gemini is wired, Bedrock adapter is ready to slot in.
 
 ## Status
-- [x] Backend: 20 tests passing (fusion, chunking, magic-byte detection, PDF/DOCX/HTML parsing, OCR tiering, API auth/limits/CORS/hybrid query, eval metrics)
+- [x] Backend: 22 tests passing (fusion, chunking, magic-byte detection, PDF/DOCX/HTML parsing, OCR tiering, API auth/limits/CORS/hybrid query, eval metrics, paired bootstrap & reranking)
 - [x] Next.js 16 UI + BFF (`frontend/`): login, upload, search; typechecked, built, and smoke-tested end-to-end against live FastAPI
 - [x] CI workflow (`.github/workflows/ci.yml`) + self-contained retrieval/OCR eval harness (`backend/eval/`)
 - [ ] Real Gemini call & Docker Compose build not yet run end-to-end; Bedrock adapter & external vector stores (`qdrant`/`pgvector`) are stubs

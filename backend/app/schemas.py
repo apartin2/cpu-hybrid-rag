@@ -13,6 +13,8 @@ class IngestResponse(BaseModel):
 class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=50)
+    mode: str = Field(default="hybrid", pattern="^(hybrid|dense|bm25)$")
+    rerank: bool = False
     answer: bool = False  # also generate an LLM answer from the hits
 
 

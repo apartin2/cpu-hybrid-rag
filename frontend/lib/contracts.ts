@@ -15,6 +15,8 @@ export type IngestResponse = z.infer<typeof IngestResponse>;
 export const QueryRequest = z.object({
   query: z.string().min(1).max(2000),
   top_k: z.number().int().min(1).max(50).default(5),
+  mode: z.enum(["hybrid", "dense", "bm25"]).default("hybrid"),
+  rerank: z.boolean().default(false),
   answer: z.boolean().default(false),
 });
 export type QueryRequest = z.infer<typeof QueryRequest>;

@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     chunk_chars: int = 1200
     chunk_overlap: int = 150
     rrf_k: int = 60
+    rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
 
     @property
     def cors_list(self) -> list[str]:

@@ -75,7 +75,7 @@ async def ingest(request: Request, file: Annotated[UploadFile, File(...)]):
 @app.post("/query", response_model=QueryResponse, dependencies=[Depends(require_api_key)])
 async def query(req: QueryRequest):
     t0 = time.perf_counter()
-    hits, timings = state["store"].search(req.query, req.top_k)
+    hits, timings = state["store"].search(req.query, req.top_k, mode=req.mode, rerank=req.rerank)
     out = [
         Hit(chunk_id=c.chunk_id, doc_id=c.doc_id, filename=c.filename, page=c.page, text=c.text,
             score=score, source=c.source, sources_matched=matched)
