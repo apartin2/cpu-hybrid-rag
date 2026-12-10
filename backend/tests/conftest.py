@@ -8,7 +8,7 @@ os.environ["API_KEY"] = "test-key"
 os.environ["LLM_PROVIDER"] = "none"  # tests never call a real LLM
 os.environ["CORS_ORIGINS"] = "http://localhost:3000"
 
-import pytest  # noqa: E402
+import pytest
 
 
 def tesseract_available() -> bool:

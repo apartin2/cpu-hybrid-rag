@@ -1,7 +1,9 @@
 # cpu-hybrid-rag
 
-CPU-only, low-latency **hybrid RAG** (dense + BM25 fused with RRF) with **tiered OCR**:
-Tesseract first, vision-LLM fallback (Gemini by default, provider-agnostic) only for images it can't read.
+[![CI](https://github.com/apartin2/cpu-hybrid-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/apartin2/cpu-hybrid-rag/actions/workflows/ci.yml)
+
+CPU-only, low-latency **hybrid RAG** (dense ONNX + BM25 fused with RRF) with **tiered OCR**:
+Tesseract first, vision-LLM fallback (Gemini by default, provider-agnostic) only for images OCR cannot read.
 
 ```
 PDF/DOCX/HTML/image → parse → images → Tesseract ─(low confidence)→ LLM (caption/text/tags)
@@ -13,27 +15,47 @@ PDF/DOCX/HTML/image → parse → images → Tesseract ─(low confidence)→ LL
 
 ## Quickstart
 ```bash
-cp .env.example .env.local     # set API_KEY and GEMINI_API_KEY
-docker compose up --build      # backend on :8000
-curl -H "x-api-key: $API_KEY" -F file=@some.pdf localhost:8000/ingest
-curl -H "x-api-key: $API_KEY" -H "content-type: application/json" \
-     -d '{"query":"what is multi-head attention?","top_k":5}' localhost:8000/query
+cp .env.example .env.local     # set API_KEY and (optionally) GEMINI_API_KEY
+docker compose up --build      # backend on :8000, Next.js BFF on :3000
 ```
 
-Local dev: `cd backend && uv python install 3.12 && uv sync && uv run pytest && uv run uvicorn app.main:app --reload`
-(needs Tesseract installed for OCR outside Docker).
+Local backend dev:
+```bash
+cd backend
+uv python install 3.12 && uv sync
+uv run ruff check app tests eval
+uv run pytest -q
+uv run python -m eval.run_eval
+uv run uvicorn app.main:app --reload
+```
+(Requires Tesseract installed for OCR outside Docker.)
 
-## Design
-- 50 MB upload cap (streamed, early abort), magic-byte type detection, CORS allowlist, API-key auth (held by the Next.js BFF).
-- Remote `<img>` URLs in HTML are never fetched (SSRF safety); only inline data URIs.
-- OCR/LLM results cached by image hash; LLM calls bounded by a semaphore.
-- Storage: see [ADR 0001](docs/decisions/0001-local-index.md).
-- LLM providers implement `LLMProvider` (`app/llm/base.py`); Bedrock adapter is a TODO.
+## Benchmarks (`uv run python -m eval.run_eval`)
 
-## Status / roadmap
-- [x] Backend: 19 tests (fusion, chunking, type detection, PDF/DOCX/HTML parsing, OCR tiering with a fake LLM, API auth/limits/CORS/hybrid query)
-- [x] Next.js UI + BFF (`frontend/`): login, upload, search; typechecks and builds. Not yet run against a live backend.
-- [ ] Real Gemini call not yet tested (needs `GEMINI_API_KEY`); Docker build not yet tested
-- [ ] Eval harness: recall@k, MRR, p50/p95 latency for BM25 vs dense vs hybrid
-- [ ] Cost comparison: OCR-only vs LLM-only vs tiered
-- [ ] Bedrock adapter, Qdrant/pgvector stores, reranker, sample corpus (`scripts/fetch_samples.py`)
+Measured locally on CPU (21 curated queries across 12 documents; 8 text images + 2 duplicate chart images, stub LLM at \$0.30 / 1k vision calls):
+
+| Mode | R@1 | R@3 | R@5 | MRR@5 | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| `bm25` | 0.952 | 1.000 | 1.000 | 0.976 | 0.27 | 0.51 |
+| `dense` | 1.000 | 1.000 | 1.000 | 1.000 | 7.12 | 8.29 |
+| `hybrid` | 1.000 | 1.000 | 1.000 | 1.000 | 7.18 | 7.91 |
+
+| OCR Strategy | LLM calls % | Coverage % | Est. \$ / 1k images |
+|---|---:|---:|---:|
+| `ocr_only` | 0.0% | 80.0% | \$0.000 |
+| `llm_only` | 100.0% | 100.0% | \$0.300 |
+| `tiered` (Tesseract + SHA-256 cache + fallback) | 10.0% | 100.0% | \$0.030 |
+
+## Design & Architecture
+- **Security & limits:** 50 MB streamed upload cap (early HTTP 413 abort), magic-byte type detection, explicit CORS allowlist, `x-api-key` auth on FastAPI behind the Next.js BFF (`frontend/`).
+- **SSRF safety:** remote `<img>` URLs in HTML are never fetched; only inline data URIs are processed.
+- **Cost & concurrency:** OCR/LLM results cached by SHA-256 image hash; LLM fallback calls bounded by a semaphore.
+- **Storage:** [ADR 0001 — Local embedded index](docs/decisions/0001-local-index.md).
+- **Cloud mapping:** [ADR 0002 — Local Docker to AWS ECS/ALB/OIDC/Bedrock mapping](docs/decisions/0002-production-aws-mapping.md).
+- **LLM abstraction:** implement `LLMProvider` (`backend/app/llm/base.py`); Gemini is wired, Bedrock adapter is ready to slot in.
+
+## Status
+- [x] Backend: 20 tests passing (fusion, chunking, magic-byte detection, PDF/DOCX/HTML parsing, OCR tiering, API auth/limits/CORS/hybrid query, eval metrics)
+- [x] Next.js 16 UI + BFF (`frontend/`): login, upload, search; typechecked, built, and smoke-tested end-to-end against live FastAPI
+- [x] CI workflow (`.github/workflows/ci.yml`) + self-contained retrieval/OCR eval harness (`backend/eval/`)
+- [ ] Real Gemini call & Docker Compose build not yet run end-to-end; Bedrock adapter & external vector stores (`qdrant`/`pgvector`) are stubs

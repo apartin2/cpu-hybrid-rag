@@ -1,5 +1,6 @@
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,7 +54,7 @@ async def read_limited(file: UploadFile, limit: int) -> bytes:
 
 
 @app.post("/ingest", response_model=IngestResponse, dependencies=[Depends(require_api_key)])
-async def ingest(request: Request, file: UploadFile = File(...)):
+async def ingest(request: Request, file: Annotated[UploadFile, File(...)]):
     declared = request.headers.get("content-length")
     # multipart overhead is small; reject obviously oversized requests before reading the body
     if declared and declared.isdigit() and int(declared) > settings.max_upload_bytes + 1024 * 64:

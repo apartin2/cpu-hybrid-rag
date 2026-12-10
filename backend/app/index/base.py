@@ -8,7 +8,9 @@ class HybridStore(Protocol):
 
     def add(self, chunks: list[Chunk]) -> None: ...
 
-    def search(self, query: str, top_k: int) -> tuple[list[tuple[Chunk, float, list[str]]], dict]:
+    def search(
+        self, query: str, top_k: int, mode: str = "hybrid"
+    ) -> tuple[list[tuple[Chunk, float, list[str]]], dict]:
         """Returns (hits as (chunk, fused_score, retrievers), per-stage latency in ms)."""
         ...
 

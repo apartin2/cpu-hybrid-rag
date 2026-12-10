@@ -57,7 +57,7 @@ class Ingestor:
                         "llm",
                         {"tags": a.tags, "ocr_confidence": round(ocr.confidence, 1)},
                     )
-                except Exception as e:  # keep OCR output if the provider fails
+                except Exception as e:  # noqa: BLE001 - keep OCR output if the provider fails
                     result[2]["llm_error"] = type(e).__name__
         self._cache[key] = result
         return result

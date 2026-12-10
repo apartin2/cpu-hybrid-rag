@@ -100,7 +100,9 @@ class LocalHybridStore:
         idx, scores = self._bm25.retrieve(toks, k=k, show_progress=False)
         return [self.chunks[i].chunk_id for i, sc in zip(idx[0], scores[0], strict=True) if sc > 0]
 
-    def search(self, query: str, top_k: int):
+    def search(self, query: str, top_k: int, mode: str = "hybrid"):
+        if mode not in ("hybrid", "dense", "bm25"):
+            raise ValueError(f"unsupported search mode: {mode!r}")
         if not self.chunks:
             return [], {"dense": 0.0, "bm25": 0.0, "fusion": 0.0}
         pool_k = max(top_k * 4, 20)
@@ -113,9 +115,16 @@ class LocalHybridStore:
             return out
 
         with self._lock:
-            fd = self._pool.submit(timed, "dense", self._dense)
-            fb = self._pool.submit(timed, "bm25", self._bm25_search)
-            rankings = {"dense": fd.result(), "bm25": fb.result()}
+            rankings: dict[str, list[str]] = {}
+            if mode == "hybrid":
+                fd = self._pool.submit(timed, "dense", self._dense)
+                fb = self._pool.submit(timed, "bm25", self._bm25_search)
+                rankings = {"dense": fd.result(), "bm25": fb.result()}
+            elif mode == "dense":
+                rankings = {"dense": timed("dense", self._dense)}
+            else:
+                rankings = {"bm25": timed("bm25", self._bm25_search)}
+
             t = time.perf_counter()
             fused = rrf_fuse(rankings, self.s.rrf_k)[:top_k]
             timings["fusion"] = (time.perf_counter() - t) * 1000

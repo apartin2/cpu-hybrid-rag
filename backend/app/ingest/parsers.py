@@ -30,7 +30,7 @@ def detect_kind(data: bytes, filename: str) -> str | None:
         return "image"
     if head[:4] in (b"II*\x00", b"MM\x00*") or (head[:4] == b"RIFF" and data[8:12] == b"WEBP"):
         return "image"
-    if re.match(rb"\s*(<!doctype html|<html|<head|<body|<\?xml)", data[:512], re.I):
+    if re.match(rb"\s*(<!doctype html|<html|<head|<body|<\?xml)", data[:512], re.IGNORECASE):
         return "html"
     if name.endswith((".html", ".htm")) and b"<" in data[:2048]:
         return "html"
