@@ -46,8 +46,8 @@ Measured locally on CPU across **173 real chunks** from `attention-is-all-you-ne
 * `nb_fusion` timing measures scoring/ranking latency over precomputed `(bm25_norm, dense_sim, exact_overlap, len_k)` features.
 * Paired bootstrap MRR@5 (`hybrid+rerank - hybrid`): `+0.0725`, 95% CI `[-0.0025, +0.1700]`, `p=0.0740`.
 
-### 2. Fast CI Smoke & OCR Cost Comparison (`uv run python -m eval.run_eval --rerank`)
-The 12-doc synthetic corpus is a fast CI regression check (non-overlapping topics saturate at `1.000` MRR for `dense`/`hybrid`). OCR tiering compares 8 readable text images + 2 duplicate chart images (stub LLM at \$0.30 / 1k vision calls):
+### 2. Fast CI Smoke & OCR Call-Reduction Check (`uv run python -m eval.run_eval --rerank`)
+The 12-doc synthetic corpus is a fast CI regression check (non-overlapping topics saturate at `1.000` MRR for `dense`/`hybrid`). The OCR table below runs on a **synthetic fixture** (8 readable text images + 2 duplicate chart images, stub LLM at an illustrative \$0.30 / 1k vision calls) to verify call-reduction mechanics rather than claim production spend savings:
 
 | OCR Strategy | LLM calls % | Coverage % | Est. \$ / 1k images |
 |---|---:|---:|---:|
