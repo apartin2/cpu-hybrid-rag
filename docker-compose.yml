@@ -7,7 +7,7 @@ services:
     volumes:
       - rag-data:/data      # persisted index (chunks + vectors); model weights are baked into the image
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
 
   frontend:
     build: ./frontend
@@ -15,7 +15,7 @@ services:
     environment:
       BACKEND_URL: http://backend:8000
     ports:
-      - "3000:3000"
+      - "${FRONTEND_PORT:-3000}:3000"
     depends_on: [backend]
 
 volumes:

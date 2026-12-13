@@ -12,11 +12,11 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 # Pre-download the embedding model into the image (weights only; the index lives in /data).
 ENV FASTEMBED_CACHE_PATH=/models
-RUN uv run python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
+RUN uv run --no-dev python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
 
 COPY app ./app
 COPY eval ./eval
 ENV DATA_DIR=/data
 VOLUME ["/data"]
 EXPOSE 8000
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uv", "run", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

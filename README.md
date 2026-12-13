@@ -15,8 +15,9 @@ PDF/DOCX/HTML/image → parse → images → Tesseract ─(low confidence)→ LL
 
 ## Quickstart
 ```bash
-cp .env.example .env.local     # set API_KEY and (optionally) GEMINI_API_KEY
-docker compose up --build      # backend on :8000, Next.js BFF on :3000
+cp .env.example .env.local
+cp frontend/.env.example frontend/.env.local   # set SESSION_SECRET (32+ chars), APP_PASSWORD, BACKEND_API_KEY (= API_KEY)
+docker compose up --build                      # backend on :8000, Next.js BFF on :3000 (override via BACKEND_PORT / FRONTEND_PORT)
 ```
 
 Local backend dev:
@@ -76,4 +77,5 @@ The 12-doc synthetic corpus is a fast CI regression check (non-overlapping topic
 - [x] Backend: 23 tests passing (fusion, chunking, magic-byte detection, PDF/DOCX/HTML parsing, OCR tiering, API auth/limits/CORS/hybrid query, eval metrics, paired bootstrap, Naive Bayes fusion & reranking)
 - [x] Next.js 16 UI + BFF (`frontend/`): login, upload, search; typechecked, built, and smoke-tested end-to-end against live FastAPI
 - [x] CI workflow (`.github/workflows/ci.yml`) + self-contained retrieval/OCR eval harness (`backend/eval/`)
-- [ ] Real Gemini call & Docker Compose build not yet run end-to-end; Bedrock adapter & external vector stores (`qdrant`/`pgvector`) are stubs
+- [x] Docker Compose build & runtime verified end-to-end (Alpine Next.js BFF + Debian FastAPI/Tesseract/ONNX + `/data` volume persistence across container restarts)
+- [ ] Live Gemini vision fallback call (requires `GEMINI_API_KEY`); Bedrock adapter & external vector stores (`qdrant`/`pgvector`) are stubs
