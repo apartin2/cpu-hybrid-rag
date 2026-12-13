@@ -26,6 +26,7 @@ uv python install 3.12 && uv sync
 uv run ruff check app tests eval
 uv run pytest -q
 uv run python -m eval.run_eval
+uv run python ../scripts/fetch_samples.py && uv run python -m eval.run_pdf_eval --rerank
 uv run uvicorn app.main:app --reload
 ```
 (Requires Tesseract installed for OCR outside Docker.)
