@@ -7,14 +7,15 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app
-COPY pyproject.toml ./
-RUN uv sync --no-dev --no-install-project
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
 # Pre-download the embedding model into the image (weights only; the index lives in /data).
 ENV FASTEMBED_CACHE_PATH=/models
 RUN uv run python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
 
 COPY app ./app
+COPY eval ./eval
 ENV DATA_DIR=/data
 VOLUME ["/data"]
 EXPOSE 8000
