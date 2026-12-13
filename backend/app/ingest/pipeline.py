@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ..config import Settings
 from ..llm import LLMProvider
-from .chunking import chunk_text
+from .chunking import chunk_markdown, chunk_text
 from .ocr import run_tesseract
 from .parsers import ImageRef, parse
 
@@ -64,11 +64,13 @@ class Ingestor:
 
     async def ingest(self, kind: str, data: bytes, filename: str) -> IngestResult:
         doc_id = uuid.uuid4().hex[:12]
-        parsed = await asyncio.to_thread(parse, kind, data)
+        layout = self.s.pdf_layout_mode if kind == "pdf" else "text"
+        parsed = await asyncio.to_thread(parse, kind, data, layout)
         chunks: list[Chunk] = []
+        chunker = chunk_markdown if (kind == "pdf" and layout == "markdown") else chunk_text
 
         def add(text: str, page: int | None, source: str, meta: dict) -> None:
-            for piece in chunk_text(text, self.s.chunk_chars, self.s.chunk_overlap):
+            for piece in chunker(text, self.s.chunk_chars, self.s.chunk_overlap):
                 chunks.append(
                     Chunk(f"{doc_id}-{len(chunks)}", doc_id, filename, page, piece, source, meta)
                 )

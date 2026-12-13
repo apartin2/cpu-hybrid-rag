@@ -28,6 +28,8 @@ uv run ruff check app tests eval
 uv run pytest -q
 uv run python -m eval.run_eval
 uv run python ../scripts/fetch_samples.py && uv run python -m eval.run_pdf_eval --rerank
+# Optional layout-aware Markdown + heading-breadcrumb ablation:
+uv run python -m eval.run_pdf_eval --layout markdown
 uv run uvicorn app.main:app --reload
 ```
 (Requires Tesseract installed for OCR outside Docker.)

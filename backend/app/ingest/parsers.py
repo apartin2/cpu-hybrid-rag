@@ -49,13 +49,24 @@ def _mime(data: bytes) -> str:
     return "application/octet-stream"
 
 
-def parse_pdf(data: bytes, min_text_chars: int = 20) -> ParsedDoc:
+def parse_pdf(data: bytes, min_text_chars: int = 20, layout_mode: str = "text") -> ParsedDoc:
     import pymupdf as fitz  # PyMuPDF
 
+    if layout_mode not in ("text", "markdown"):
+        raise ValueError(f"unsupported pdf_layout_mode: {layout_mode!r}")
+
     doc = ParsedDoc()
+    md_by_page: dict[int, str] = {}
     with fitz.open(stream=data, filetype="pdf") as pdf:
+        if layout_mode == "markdown":
+            import pymupdf4llm
+
+            for page_obj in pymupdf4llm.to_markdown(pdf, page_chunks=True):
+                pno = int(page_obj["metadata"]["page_number"])
+                md_by_page[pno] = page_obj["text"].strip()
+
         for i, page in enumerate(pdf, start=1):
-            text = page.get_text("text").strip()
+            text = md_by_page.get(i, "") if layout_mode == "markdown" else page.get_text("text").strip()
             if text:
                 doc.texts.append((i, text))
             for img in page.get_images(full=True):
@@ -64,7 +75,7 @@ def parse_pdf(data: bytes, min_text_chars: int = 20) -> ParsedDoc:
                     doc.images.append(
                         ImageRef(extracted["image"], f"image/{extracted['ext']}", page=i)
                     )
-            if len(text) < min_text_chars:  # scanned page: rasterize whole page for OCR
+            if len(page.get_text("text").strip()) < min_text_chars:  # scanned page: rasterize whole page for OCR
                 png = page.get_pixmap(dpi=200).tobytes("png")
                 doc.images.append(ImageRef(png, "image/png", page=i))
     return doc
@@ -114,9 +125,10 @@ def parse_image(data: bytes) -> ParsedDoc:
     return ParsedDoc(images=[ImageRef(data, _mime(data))])
 
 
-def parse(kind: str, data: bytes) -> ParsedDoc:
+def parse(kind: str, data: bytes, layout_mode: str = "text") -> ParsedDoc:
+    if kind == "pdf":
+        return parse_pdf(data, layout_mode=layout_mode)
     return {
-        "pdf": parse_pdf,
         "docx": parse_docx,
         "html": parse_html,
         "image": parse_image,

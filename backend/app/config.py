@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
 
     # Retrieval
+    pdf_layout_mode: str = "text"  # text (fast) | markdown (pymupdf4llm layout + heading breadcrumbs)
     chunk_chars: int = 1200
     chunk_overlap: int = 150
     rrf_k: int = 60

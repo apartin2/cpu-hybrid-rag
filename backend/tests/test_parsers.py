@@ -6,6 +6,7 @@ import pymupdf as fitz
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import Settings
+from app.ingest.chunking import chunk_markdown
 from app.ingest.parsers import detect_kind, parse_docx, parse_pdf
 from app.ingest.pipeline import Ingestor
 
@@ -86,3 +87,16 @@ def test_pdf_end_to_end_ocr_chunks_carry_page_and_source():
 def test_docx_embedded_image_is_ocrd():
     out = asyncio.run(Ingestor(Settings(), None).ingest("docx", make_docx(), "r.docx"))
     assert any(c.source == "ocr" and "caption" in c.text.lower() for c in out.chunks)
+
+
+def test_chunk_markdown_preserves_heading_breadcrumbs():
+    md = "# Section 1\n## Table 3\nFirst detail.\n\n" + ("word " * 120)
+    chunks = chunk_markdown(md, size=250, overlap=20)
+    assert len(chunks) >= 2
+    assert all(c.startswith("[Section 1 > Table 3]\n") for c in chunks)
+
+
+def test_pdf_markdown_layout_mode():
+    data = make_pdf("Dense retrieval and BM25 complement each other.")
+    parsed = parse_pdf(data, layout_mode="markdown")
+    assert parsed.texts and "BM25" in parsed.texts[0][1]

@@ -99,6 +99,7 @@ def _run_nb_cv_pdf(store: LocalHybridStore) -> RetrievalMetrics:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples-dir", type=Path, default=Path("../data/samples"))
+    parser.add_argument("--layout", choices=["text", "markdown"], default="text")
     parser.add_argument("--rerank", action="store_true")
     args = parser.parse_args()
 
@@ -107,7 +108,7 @@ def main() -> None:
         raise SystemExit(f"No PDFs in {args.samples_dir}. Run: python scripts/fetch_samples.py")
 
     async def _ingest_all():
-        ing = Ingestor(Settings(llm_fallback_enabled=False), None)
+        ing = Ingestor(Settings(llm_fallback_enabled=False, pdf_layout_mode=args.layout), None)
         chunks = []
         for p in pdfs:
             res = await ing.ingest("pdf", p.read_bytes(), p.name)
@@ -143,7 +144,7 @@ def main() -> None:
                 rankings.append([_chunk_target(c.filename, c.page) for c, _, _ in hits])
             results.append(compute_metrics("hybrid+rerank", rankings, expected, latencies))
 
-    print(f"=== Real-PDF Page-Level Ablation ({len(PDF_QUERIES)} queries, {len(all_chunks)} chunks, {len(pdfs)} PDFs) ===")
+    print(f"=== Real-PDF Page-Level Ablation (layout={args.layout}, {len(PDF_QUERIES)} queries, {len(all_chunks)} chunks, {len(pdfs)} PDFs) ===")
     print(f"{'Mode':<14} {'R@1':>6} {'R@3':>6} {'R@5':>6} {'MRR@5':>7} {'p50ms':>7} {'p95ms':>7}")
     by_mode = {m.mode: m for m in results}
     for m in results:
