@@ -10,6 +10,8 @@ import numpy as np
 
 from app.config import Settings
 from app.index.local import LocalHybridStore
+from app.ingest.ocr import run_tesseract
+from app.ingest.parsers import parse_pdf
 from app.ingest.pipeline import Ingestor
 
 from .nb_fusion import GaussianNB, pair_features
@@ -96,11 +98,48 @@ def _run_nb_cv_pdf(store: LocalHybridStore) -> RetrievalMetrics:
     return compute_metrics("nb_fusion", rankings, [q["expected"] for q in PDF_QUERIES], latencies)
 
 
+def run_pdf_ocr_audit(pdfs: list[Path]) -> dict:
+    """Audit Tesseract pass rate, SHA-256 dedup rate, and Vision-LLM fallback rate on real PDF images."""
+    seen: set[str] = set()
+    rows = []
+    for p in pdfs:
+        parsed = parse_pdf(p.read_bytes())
+        for img in parsed.images:
+            import hashlib
+
+            digest = hashlib.sha256(img.data).hexdigest()
+            is_dup = digest in seen
+            seen.add(digest)
+            if is_dup:
+                rows.append({"file": p.name, "page": img.page, "status": "cached_dup", "conf": 0.0, "chars": 0, "ms": 0.0})
+                continue
+            t0 = time.perf_counter()
+            res = run_tesseract(img.data)
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            passed = res.confidence >= 60.0 and len(res.text) >= 20
+            rows.append(
+                {
+                    "file": p.name,
+                    "page": img.page,
+                    "status": "tesseract_ok" if passed else "llm_fallback",
+                    "conf": round(res.confidence, 1),
+                    "chars": len(res.text),
+                    "ms": ms,
+                }
+            )
+    total = len(rows)
+    tess = sum(1 for r in rows if r["status"] == "tesseract_ok")
+    dups = sum(1 for r in rows if r["status"] == "cached_dup")
+    fb = sum(1 for r in rows if r["status"] == "llm_fallback")
+    return {"total": total, "tesseract_ok": tess, "cached_dup": dups, "llm_fallback": fb, "rows": rows}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples-dir", type=Path, default=Path("../data/samples"))
     parser.add_argument("--layout", choices=["text", "markdown"], default="text")
     parser.add_argument("--rerank", action="store_true")
+    parser.add_argument("--ocr-audit", action="store_true")
     args = parser.parse_args()
 
     pdfs = sorted(args.samples_dir.glob("*.pdf"))
@@ -158,6 +197,13 @@ def main() -> None:
         print(
             f"Paired bootstrap MRR@5 ({b} - {a}): delta={boot['delta']:+.4f} "
             f"95% CI [{boot['ci_low']:+.4f}, {boot['ci_high']:+.4f}] p={boot['p_value']:.4f}"
+        )
+
+    if args.ocr_audit:
+        audit = run_pdf_ocr_audit(pdfs)
+        print(
+            f"\n=== Real-PDF Image OCR Audit ({audit['total']} embedded images) ===\n"
+            f"tesseract_ok={audit['tesseract_ok']}  cached_dup={audit['cached_dup']}  llm_fallback={audit['llm_fallback']}"
         )
 
 
